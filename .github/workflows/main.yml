@@ -1,0 +1,64 @@
+name: Rebuild APK from Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install apktool and Android build-tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y apktool zipalign apksigner unzip curl
+
+      - name: Download decompiled-source.zip from V1.0
+        run: |
+          curl -fL "https://github.com/SamyangIsKindaPro/Broo/releases/download/V1.0/decompiled-source.zip" -o decompiled-source.zip
+          mkdir -p extracted
+          unzip -q decompiled-source.zip -d extracted
+
+      - name: Rebuild APK with apktool
+        run: |
+          # If decompiled-source.zip contains a subfolder, point to that folder instead
+          SRC_DIR="extracted"
+          apktool b "$SRC_DIR" -o unsigned.apk
+
+      - name: Generate debug keystore and sign APK
+        run: |
+          keytool -genkey -v \
+            -keystore debug.keystore \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+
+          zipalign -p -f 4 unsigned.apk aligned.apk
+          apksigner sign \
+            --ks debug.keystore \
+            --ks-key-alias androiddebugkey \
+            --ks-pass pass:android \
+            --key-pass pass:android \
+            --out rebuilt-signed.apk \
+            aligned.apk
+
+          apksigner verify rebuilt-signed.apk
+
+      - name: Upload built APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rebuilt-apk
+          path: rebuilt-signed.apk
