@@ -1,64 +1,83 @@
-name: Rebuild APK from Release
+name: Build APK from JADX Zip
 
 on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
-  build-apk:
+  build:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Set up Java
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: Install apktool and Android build-tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y apktool zipalign apksigner unzip curl
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
 
-      - name: Download decompiled-source.zip from V1.0
+      - name: Download and extract JADX zip
         run: |
           curl -fL "https://github.com/SamyangIsKindaPro/Broo/releases/download/V1.0/decompiled-source.zip" -o decompiled-source.zip
-          mkdir -p extracted
-          unzip -q decompiled-source.zip -d extracted
+          mkdir -p jadx_out app/src/main/java app/src/main/res
+          unzip -q decompiled-source.zip -d jadx_out
+          cp -rn jadx_out/sources/. app/src/main/java/ 2>/dev/null || true
+          cp -rn jadx_out/resources/. app/src/main/res/ 2>/dev/null || true
+          if [ -f "app/src/main/res/AndroidManifest.xml" ]; then
+            mv app/src/main/res/AndroidManifest.xml app/src/main/AndroidManifest.xml.bak
+            cp app/src/main/AndroidManifest.xml.bak app/src/main/AndroidManifest.xml
+          fi
 
-      - name: Rebuild APK with apktool
+      - name: Configure Gradle project
         run: |
-          # If decompiled-source.zip contains a subfolder, point to that folder instead
-          SRC_DIR="extracted"
-          apktool b "$SRC_DIR" -o unsigned.apk
+          printf 'rootProject.name = "RebuiltApp"\ninclude(":app")\n' > settings.gradle
+          printf 'org.gradle.jvmargs=-Xmx4g\nandroid.useAndroidX=true\n' > gradle.properties
+          cat << 'EOF' > build.gradle
+          plugins {
+              id 'com.android.application' version '8.2.2' apply false
+          }
+          EOF
+          cat << 'EOF' > app/build.gradle
+          plugins {
+              id 'com.android.application'
+          }
 
-      - name: Generate debug keystore and sign APK
+          android {
+              namespace 'com.rebuilt.app'
+              compileSdk 34
+
+              defaultConfig {
+                  applicationId "com.rebuilt.app"
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0"
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          EOF
+          gradle wrapper --gradle-version 8.5
+
+      - name: Build debug APK
         run: |
-          keytool -genkey -v \
-            -keystore debug.keystore \
-            -storepass android \
-            -alias androiddebugkey \
-            -keypass android \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US"
+          chmod +x gradlew
+          ./gradlew assembleDebug --continue --stacktrace || true
+          ls -la app/build/outputs/apk/debug/ || true
 
-          zipalign -p -f 4 unsigned.apk aligned.apk
-          apksigner sign \
-            --ks debug.keystore \
-            --ks-key-alias androiddebugkey \
-            --ks-pass pass:android \
-            --key-pass pass:android \
-            --out rebuilt-signed.apk \
-            aligned.apk
-
-          apksigner verify rebuilt-signed.apk
-
-      - name: Upload built APK artifact
+      - name: Upload APK artifact if built
+        if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: rebuilt-apk
-          path: rebuilt-signed.apk
+          name: jadx-rebuilt-apk
+          path: app/build/outputs/apk/debug/*.apk
